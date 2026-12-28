@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useRef } from "react";
+import { useState, useRef, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import { useMutation, useQuery } from "convex/react";
 import { api } from "../../../convex/_generated/api";
@@ -14,6 +14,8 @@ import { compressImage } from "@/lib/utils/image";
 import { useCurrentUser } from "@/hooks/useCurrentUser";
 import { Id, Doc } from "../../../convex/_generated/dataModel";
 import { cn } from "@/lib/utils/cn";
+import { clearPostDraft, loadPostDraft, postDraftKey, savePostDraft, type PostDraft } from "@/lib/post-draft";
+import { useDebouncedValue } from "@/hooks/useDebouncedValue";
 import { BADGES, HIDDEN_BADGES, ALL_BADGES, type BadgeCode, type HiddenBadgeCode, type AllBadgeCode } from "@/lib/constants/badges";
 import { getRankByShopCount, type Rank } from "@/lib/constants/ranks";
 import { NewBadgeModal, HiddenBadgeCompleteModal } from "./badge-display";
@@ -38,31 +40,49 @@ interface NoodleFormProps {
   };
 }
 
+const SEARCH_DELAY_MS = 300;
+const SLOW_SUBMIT_MS = 8000;
+
+class ImageUploadError extends Error {}
+
 export function NoodleForm({ noodle, prefill }: NoodleFormProps) {
   const router = useRouter();
   const { user } = useCurrentUser();
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  const [shopName, setShopName] = useState(noodle?.shop?.name || prefill?.shop?.name || "");
-  const [shopAddress, setShopAddress] = useState(noodle?.shop?.address || prefill?.shop?.address || "");
-  const [shopPrefecture, setShopPrefecture] = useState<string | undefined>(
-    noodle?.shop?.prefecture || prefill?.shop?.prefecture || undefined
-  );
-  const [shopStation, setShopStation] = useState(noodle?.shop?.station || prefill?.shop?.station || "");
+  const [initialValues] = useState<PostDraft>(() => ({
+    shopName: noodle?.shop?.name || prefill?.shop?.name || "",
+    shopAddress: noodle?.shop?.address || prefill?.shop?.address || "",
+    shopPrefecture: noodle?.shop?.prefecture || prefill?.shop?.prefecture || undefined,
+    shopStation: noodle?.shop?.station || prefill?.shop?.station || "",
+    ramenName: noodle?.ramenName || prefill?.ramenName || "",
+    genres: noodle?.genres || [],
+    visitDate: noodle ? formatDateInput(noodle.visitDate) : getTodayDateInput(),
+    comment: noodle?.comment || "",
+    evaluation: noodle?.evaluation ?? null,
+    isArchived: noodle?.isArchived || false,
+  }));
+  const draftKey =
+    !noodle && user
+      ? postDraftKey(user._id, { shopId: prefill?.shop?._id, ramenName: prefill?.ramenName })
+      : null;
+  const [restoredDraft, setRestoredDraft] = useState(() => (draftKey ? loadPostDraft(draftKey) : null));
+  const startValues = restoredDraft ?? initialValues;
+
+  const [shopName, setShopName] = useState(startValues.shopName);
+  const [shopAddress, setShopAddress] = useState(startValues.shopAddress);
+  const [shopPrefecture, setShopPrefecture] = useState(startValues.shopPrefecture);
+  const [shopStation, setShopStation] = useState(startValues.shopStation);
   const [shopSearch, setShopSearch] = useState("");
   const [showShopDropdown, setShowShopDropdown] = useState(false);
-  const [ramenName, setRamenName] = useState(noodle?.ramenName || prefill?.ramenName || "");
+  const [ramenName, setRamenName] = useState(startValues.ramenName);
   const [ramenNameSearch, setRamenNameSearch] = useState("");
   const [showRamenNameDropdown, setShowRamenNameDropdown] = useState(false);
-  const [genres, setGenres] = useState<string[]>(noodle?.genres || []);
-  const [visitDate, setVisitDate] = useState(
-    noodle ? formatDateInput(noodle.visitDate) : getTodayDateInput()
-  );
-  const [comment, setComment] = useState(noodle?.comment || "");
-  const [evaluation, setEvaluation] = useState<number | null>(
-    noodle?.evaluation ?? null
-  );
-  const [isArchived, setIsArchived] = useState(noodle?.isArchived || false);
+  const [genres, setGenres] = useState(startValues.genres);
+  const [visitDate, setVisitDate] = useState(startValues.visitDate);
+  const [comment, setComment] = useState(startValues.comment);
+  const [evaluation, setEvaluation] = useState(startValues.evaluation);
+  const [isArchived, setIsArchived] = useState(startValues.isArchived);
   const [isDraft, setIsDraft] = useState(noodle?.isDraft || false);
 
   const [images, setImages] = useState<Array<{ file?: File; preview: string; r2Url?: string; r2Key?: string }>>(() => {
@@ -84,6 +104,9 @@ export function NoodleForm({ noodle, prefill }: NoodleFormProps) {
   const [removedR2Keys, setRemovedR2Keys] = useState<string[]>([]);
 
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isSlowSubmit, setIsSlowSubmit] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const uploadedImagesRef = useRef(new Map<File, { url: string; key: string }>());
   const [newBadge, setNewBadge] = useState<(typeof ALL_BADGES)[AllBadgeCode] | null>(null);
   const [rankUpInfo, setRankUpInfo] = useState<{ from: Rank; to: Rank } | null>(null);
   const [hiddenBadgeComplete, setHiddenBadgeComplete] = useState<{
@@ -93,10 +116,16 @@ export function NoodleForm({ noodle, prefill }: NoodleFormProps) {
   } | null>(null);
   const prevShopCountRef = useRef<number | null>(null);
 
-  const shops = useQuery(api.shops.search, { searchText: shopSearch });
-  const ramenNameSuggestions = useQuery(api.noodles.getRamenNameSuggestions, {
-    searchText: ramenNameSearch,
-  });
+  const debouncedShopSearch = useDebouncedValue(shopSearch, SEARCH_DELAY_MS);
+  const debouncedRamenNameSearch = useDebouncedValue(ramenNameSearch, SEARCH_DELAY_MS);
+  const shops = useQuery(
+    api.shops.search,
+    showShopDropdown ? { searchText: debouncedShopSearch } : "skip"
+  );
+  const ramenNameSuggestions = useQuery(
+    api.noodles.getRamenNameSuggestions,
+    showRamenNameDropdown ? { searchText: debouncedRamenNameSearch } : "skip"
+  );
   const userNoodles = useQuery(
     api.noodles.getByUser,
     user?._id ? { userId: user._id } : "skip"
@@ -111,6 +140,54 @@ export function NoodleForm({ noodle, prefill }: NoodleFormProps) {
   const currentShopCount = userNoodles
     ? new Set(userNoodles.items.map((n: any) => n.shopId)).size
     : 0;
+
+  useEffect(() => {
+    if (!draftKey) return;
+    const current: PostDraft = {
+      shopName,
+      shopAddress,
+      shopPrefecture,
+      shopStation,
+      ramenName,
+      genres,
+      visitDate,
+      comment,
+      evaluation,
+      isArchived,
+    };
+    if (JSON.stringify(current) === JSON.stringify(initialValues)) {
+      clearPostDraft(draftKey);
+    } else {
+      savePostDraft(draftKey, current);
+    }
+  }, [
+    draftKey,
+    initialValues,
+    shopName,
+    shopAddress,
+    shopPrefecture,
+    shopStation,
+    ramenName,
+    genres,
+    visitDate,
+    comment,
+    evaluation,
+    isArchived,
+  ]);
+
+  const handleDiscardDraft = () => {
+    setShopName(initialValues.shopName);
+    setShopAddress(initialValues.shopAddress);
+    setShopPrefecture(initialValues.shopPrefecture);
+    setShopStation(initialValues.shopStation);
+    setRamenName(initialValues.ramenName);
+    setGenres(initialValues.genres);
+    setVisitDate(initialValues.visitDate);
+    setComment(initialValues.comment);
+    setEvaluation(initialValues.evaluation);
+    setIsArchived(initialValues.isArchived);
+    setRestoredDraft(null);
+  };
 
   const [isCompressing, setIsCompressing] = useState(false);
   const [showCropper, setShowCropper] = useState(false);
@@ -206,32 +283,28 @@ export function NoodleForm({ noodle, prefill }: NoodleFormProps) {
 
     prevShopCountRef.current = currentShopCount;
 
+    setSubmitError(null);
     setIsSubmitting(true);
+    const slowTimer = setTimeout(() => setIsSlowSubmit(true), SLOW_SUBMIT_MS);
     try {
-      let r2ImageUrls: string[] = [];
-      let r2ImageKeys: string[] = [];
-
-      await Promise.all(
-        removedR2Keys.map((key) =>
-          fetch("/api/upload", {
-            method: "DELETE",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ key }),
-          }).catch((error) => console.error("Failed to delete R2 image:", error))
-        )
-      );
+      const r2ImageUrls: string[] = [];
+      const r2ImageKeys: string[] = [];
 
       const uploadResults = await Promise.all(
         images.map(async (img) => {
           if (img.file) {
+            const uploaded = uploadedImagesRef.current.get(img.file);
+            if (uploaded) return uploaded;
             const formData = new FormData();
             formData.append("file", img.file);
             const uploadResponse = await fetch("/api/upload", { method: "POST", body: formData });
             if (!uploadResponse.ok) {
               const errorData = await uploadResponse.json().catch(() => ({ error: "不明なエラー" }));
-              throw new Error(`画像のアップロードに失敗しました: ${errorData.error}`);
+              console.error("Failed to upload image:", errorData.error);
+              throw new ImageUploadError();
             }
             const { url, key } = await uploadResponse.json();
+            uploadedImagesRef.current.set(img.file, { url, key });
             return { url, key };
           } else if (img.r2Url) {
             return { url: img.r2Url, key: img.r2Key || "" };
@@ -273,6 +346,15 @@ export function NoodleForm({ noodle, prefill }: NoodleFormProps) {
           isArchived: isArchived || undefined,
           isDraft: isDraft || undefined,
         });
+        await Promise.all(
+          removedR2Keys.map((key) =>
+            fetch("/api/upload", {
+              method: "DELETE",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ key }),
+            }).catch((error) => console.error("Failed to delete R2 image:", error))
+          )
+        );
         router.push("/noodles");
       } else {
         const result = await createNoodle({
@@ -290,6 +372,7 @@ export function NoodleForm({ noodle, prefill }: NoodleFormProps) {
         });
 
         const noodleId = result.noodleId;
+        if (draftKey) clearPostDraft(draftKey);
 
         if (prefill?.fromBookmarkNoodleId && !isDraft) {
           try {
@@ -314,7 +397,14 @@ export function NoodleForm({ noodle, prefill }: NoodleFormProps) {
           }
         }
 
-        const badgeResult = await checkBadges({ userId: user._id });
+        const badgeResult = await checkBadges({ userId: user._id }).catch((error) => {
+          console.error("Failed to check badges:", error);
+          return null;
+        });
+        if (!badgeResult) {
+          router.push(`/noodles/${noodleId}`);
+          return;
+        }
 
         const { hiddenBadgeInfo } = badgeResult;
         const milestones = [5, 10, 20, hiddenBadgeInfo.totalAvailable];
@@ -346,7 +436,14 @@ export function NoodleForm({ noodle, prefill }: NoodleFormProps) {
       }
     } catch (error) {
       console.error("Failed to save:", error);
+      setSubmitError(
+        error instanceof ImageUploadError
+          ? "写真を送信できませんでした。通信環境を確かめて、もう一度試してください。"
+          : "保存できませんでした。入力内容は残っています。もう一度試してください。"
+      );
     } finally {
+      clearTimeout(slowTimer);
+      setIsSlowSubmit(false);
       setIsSubmitting(false);
     }
   };
@@ -378,6 +475,22 @@ export function NoodleForm({ noodle, prefill }: NoodleFormProps) {
       )}
 
       <form onSubmit={handleSubmit} className="space-y-6">
+        {restoredDraft && (
+          <div
+            role="status"
+            className="flex items-center justify-between gap-3 rounded-lg bg-orange-50 px-3 py-2 text-sm text-gray-900"
+          >
+            <span>書きかけの記録を復元しました。写真は選び直してください。</span>
+            <button
+              type="button"
+              onClick={handleDiscardDraft}
+              className="min-h-11 flex-shrink-0 px-2 font-medium underline"
+            >
+              破棄する
+            </button>
+          </div>
+        )}
+
         {/* 写真 */}
         <div>
           <label className="block text-sm font-medium text-gray-700 mb-2">
@@ -611,6 +724,21 @@ export function NoodleForm({ noodle, prefill }: NoodleFormProps) {
             </div>
           </label>
         </div>
+
+        {isSlowSubmit && (
+          <p role="status" className="text-sm text-gray-600">
+            通信に時間がかかっています。つながると保存されるので、この画面を開いたままにしてください。
+          </p>
+        )}
+
+        {submitError && (
+          <div role="alert" className="rounded-lg bg-red-50 px-3 py-2 text-sm text-gray-900">
+            <p>{submitError}</p>
+            <button type="submit" className="min-h-11 font-medium underline">
+              もう一度試す
+            </button>
+          </div>
+        )}
 
         {/* Submit Buttons */}
         <div className="flex gap-3">
