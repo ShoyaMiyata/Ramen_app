@@ -17,6 +17,7 @@ import { Plus, Search, SlidersHorizontal, X, LayoutGrid, List, RefreshCw, Heart,
 import { cn } from "@/lib/utils/cn";
 import { useTheme } from "@/contexts/ThemeContext";
 import { useScrollRestoration } from "@/hooks/useScrollRestoration";
+import { useDebouncedValue } from "@/hooks/useDebouncedValue";
 
 type SortOption = "newest" | "rating" | "visitDate";
 type ViewMode = "list" | "gallery";
@@ -37,6 +38,7 @@ export default function NoodlesPage() {
     }
   }, [realUser?._id, updateTimelineVisit]);
   const [searchText, setSearchText] = useState("");
+  const debouncedSearchText = useDebouncedValue(searchText, 300);
   const [selectedGenres, setSelectedGenres] = useState<string[]>([]);
   const [sortBy, setSortBy] = useState<SortOption>("newest");
   const [showFilters, setShowFilters] = useState(false);
@@ -60,7 +62,7 @@ export default function NoodlesPage() {
   const availableGenres = useQuery(api.genres.list);
   const noodlesData = useQuery(api.noodles.list, {
     genres: selectedGenres.length > 0 ? selectedGenres : undefined,
-    searchText: searchText || undefined,
+    searchText: debouncedSearchText || undefined,
     sortBy,
     limit: ITEMS_PER_PAGE,
     offset,
@@ -77,7 +79,7 @@ export default function NoodlesPage() {
   useEffect(() => {
     setOffset(0);
     setAllItems([]);
-  }, [searchText, selectedGenres, sortBy, selectedPrefectures, minRating, maxRating, dateFrom, dateTo, selectedStation]);
+  }, [debouncedSearchText, selectedGenres, sortBy, selectedPrefectures, minRating, maxRating, dateFrom, dateTo, selectedStation]);
 
   // データが来たら追加
   useEffect(() => {
@@ -178,7 +180,7 @@ export default function NoodlesPage() {
   const handleRefresh = useCallback(async () => {
     setIsRefreshing(true);
     setOffset(0);
-    setAllItems([]);
+    setAllItems((prev) => prev.slice(0, ITEMS_PER_PAGE));
 
     // アニメーション用に少し待つ
     await new Promise((resolve) => setTimeout(resolve, 500));

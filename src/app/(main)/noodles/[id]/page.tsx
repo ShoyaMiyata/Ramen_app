@@ -20,6 +20,7 @@ import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import { useTheme } from "@/contexts/ThemeContext";
 import { motion, AnimatePresence } from "framer-motion";
 import { cn } from "@/lib/utils/cn";
+import { useToggleBookmark, useToggleLike } from "@/hooks/useNoodleReactions";
 
 export default function NoodleDetailPage({
   params,
@@ -107,13 +108,13 @@ export default function NoodleDetailPage({
     showLikeUsersModal ? { noodleId } : "skip"
   );
 
-  const toggleLike = useMutation(api.likes.toggle);
+  const toggleLike = useToggleLike();
   const removeNoodle = useMutation(api.noodles.remove);
   const isBookmarked = useQuery(
     api.bookmarks.isBookmarked,
     user && noodle ? { userId: user._id, noodleId: noodle._id } : "skip"
   );
-  const toggleBookmark = useMutation(api.bookmarks.toggle);
+  const toggleBookmark = useToggleBookmark();
 
   if (!isLoaded || noodle === undefined) return <LoadingPage />;
 
@@ -131,15 +132,23 @@ export default function NoodleDetailPage({
   const canEdit = isOwner || isAdmin;
 
   const handleLike = async () => {
-    if (!user) return;
+    if (!user || isOwner) return;
     setIsLikeAnimating(true);
     setTimeout(() => setIsLikeAnimating(false), 400);
-    await toggleLike({ userId: user._id, noodleId: noodle._id });
+    try {
+      await toggleLike({ userId: user._id, noodleId: noodle._id });
+    } catch (error) {
+      console.error("Failed to toggle like:", error);
+    }
   };
 
   const handleBookmark = async () => {
     if (!user) return;
-    await toggleBookmark({ userId: user._id, noodleId: noodle._id });
+    try {
+      await toggleBookmark({ userId: user._id, noodleId: noodle._id });
+    } catch (error) {
+      console.error("Failed to toggle bookmark:", error);
+    }
   };
 
   const handleDelete = async () => {
@@ -334,7 +343,7 @@ export default function NoodleDetailPage({
       <div className="px-4 pt-3 pb-2">
         <div className="flex items-center gap-4 mb-2">
           {!isOwner ? (
-            <button onClick={handleLike} className="relative flex items-center justify-center">
+            <button onClick={handleLike} aria-label={isLiked ? "いいねを取り消す" : "いいね"} className="relative flex items-center justify-center">
               <motion.div
                 animate={isLikeAnimating ? { scale: [1, 1.3, 0.9, 1.1, 1] } : {}}
                 transition={{ duration: 0.4 }}

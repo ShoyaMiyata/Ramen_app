@@ -3,7 +3,7 @@
 import { useState, useRef, useCallback } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useMutation, useQuery } from "convex/react";
+import { useQuery } from "convex/react";
 import { api } from "../../../convex/_generated/api";
 import { StarRating } from "@/components/ui/star-rating";
 import { Badge } from "@/components/ui/badge";
@@ -11,6 +11,7 @@ import { formatDate } from "@/lib/utils/date";
 import { Doc, Id } from "../../../convex/_generated/dataModel";
 import { Heart, MessageCircle, User, Bookmark } from "lucide-react";
 import { cn } from "@/lib/utils/cn";
+import { useToggleBookmark, useToggleLike } from "@/hooks/useNoodleReactions";
 import { ImageWithPlaceholder } from "@/components/ui/image-placeholder";
 import { motion, AnimatePresence } from "framer-motion";
 
@@ -71,8 +72,8 @@ export function NoodleCard({ noodle, showUser = true, currentUserId }: NoodleCar
     api.bookmarks.isBookmarked,
     currentUserId ? { userId: currentUserId, noodleId: noodle._id } : "skip"
   );
-  const toggleLike = useMutation(api.likes.toggle);
-  const toggleBookmark = useMutation(api.bookmarks.toggle);
+  const toggleLike = useToggleLike();
+  const toggleBookmark = useToggleBookmark();
 
   const isOwner = currentUserId === noodle.userId;
 
@@ -88,7 +89,11 @@ export function NoodleCard({ noodle, showUser = true, currentUserId }: NoodleCar
     e.stopPropagation();
     if (!currentUserId || isOwner) return;
     triggerLikeAnimation();
-    await toggleLike({ userId: currentUserId, noodleId: noodle._id });
+    try {
+      await toggleLike({ userId: currentUserId, noodleId: noodle._id });
+    } catch (err) {
+      console.error("[Like] error", err);
+    }
   };
 
   const handleBookmark = async (e: React.MouseEvent) => {
@@ -124,7 +129,9 @@ export function NoodleCard({ noodle, showUser = true, currentUserId }: NoodleCar
         setTimeout(() => setShowDoubleTapHeart(false), 1000);
         if (!isLiked) {
           triggerLikeAnimation();
-          toggleLike({ userId: currentUserId, noodleId: noodle._id });
+          toggleLike({ userId: currentUserId, noodleId: noodle._id }).catch((err) =>
+            console.error("[Like] error", err)
+          );
         }
         return;
       }
@@ -277,6 +284,7 @@ export function NoodleCard({ noodle, showUser = true, currentUserId }: NoodleCar
             {currentUserId && !isOwner ? (
               <button
                 onClick={handleLike}
+                aria-label={isLiked ? "いいねを取り消す" : "いいね"}
                 className="relative flex items-center justify-center"
               >
                 <motion.div
